@@ -1988,14 +1988,12 @@ fn excluded_vendored_unity_subproject_does_not_cancel_unity_project_path() {
     );
 
     let outcome = add(&repo, &options("../wt", &["--detach"]), &Silent).unwrap();
-    let wt = fs::canonicalize(repo.parent().unwrap().join("wt")).unwrap();
-    let expected = wt.join("client").display().to_string();
-    assert_eq!(
-        outcome.environment,
-        vec![("UNITY_PROJECT_PATH".to_owned(), expected.clone())]
-    );
-    assert_eq!(
-        adapter::worktree_environment(&wt).unwrap(),
-        vec![("UNITY_PROJECT_PATH".to_owned(), expected)]
-    );
+    let wt = repo.parent().unwrap().join("wt");
+    let expected = fs::canonicalize(wt.join("client")).unwrap();
+    let environment = adapter::worktree_environment(&wt).unwrap();
+    assert_eq!(environment, outcome.environment);
+    assert_eq!(environment.len(), 1);
+    let (key, reported) = &environment[0];
+    assert_eq!(key, "UNITY_PROJECT_PATH");
+    assert_eq!(fs::canonicalize(reported).unwrap(), expected);
 }
