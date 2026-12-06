@@ -1,8 +1,8 @@
 //! End-to-end tests against real git repositories in temporary directories.
 
 use multibox_core::{
-    AddOptions, FinishOptions, FinishOutcome, Mode, Observer, Record, RemoveOptions, add, finish,
-    git, purge_trash, remove,
+    AddOptions, FinishOptions, FinishOutcome, Mode, Observer, Record, RemoveOptions, adapter, add,
+    diagnose, finish, git, purge_trash, remove,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -1779,4 +1779,175 @@ fn the_record_counts_the_dependencies_that_arrive_compiled() {
     // serde came along compiled; the workspace's own app is rebuilt.
     assert_eq!(record.crates, 1);
     assert_eq!(record.assets, 0);
+}
+
+#[test]
+fn add_leaves_behind_unity_library_across_major_editor_versions() {
+    let (_temp, repo) = unity_repo();
+    // Source is on 6000.4.10f1; create a branch on Unity 2022.3.76f1.
+    write(
+        &repo,
+        "client/ProjectSettings/ProjectVersion.txt",
+        "m_EditorVersion: 2022.3.76f1\n",
+    );
+    sh(&repo, &["commit", "-qam", "legacy major version"]);
+    sh(&repo, &["branch", "legacy"]);
+    sh(&repo, &["reset", "--hard", "HEAD^"]);
+
+    let mut preview = options("../wt-dry", &["-b", "work-legacy", "legacy"]);
+    preview.dry_run = true;
+    let dry = add(&repo, &preview, &Silent).unwrap();
+    // Only non-Library Unity files (Game.csproj and Assets/Generated/config.json) remain.
+    assert_eq!(dry.summary.cached_files, 2);
+    assert!(
+        dry.warnings
+            .iter()
+            .any(|warning| warning.contains("6000.4.10f1") && warning.contains("2022.3.76f1")),
+        "{:?}",
+        dry.warnings
+    );
+
+    let outcome = add(
+        &repo,
+        &options("../wt", &["-b", "work-legacy", "legacy"]),
+        &Silent,
+    )
+    .unwrap();
+    let wt = repo.parent().unwrap().join("wt");
+    assert!(!wt.join("client/Library").exists());
+    assert!(wt.join("client/Assets/Generated/config.json").is_file());
+    assert!(wt.join("client/Assets/a.txt").is_file());
+    assert_eq!(status(&wt), "");
+    assert!(
+        outcome
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("6000.4.10f1") && warning.contains("2022.3.76f1")),
+        "{:?}",
+        outcome.warnings
+    );
+    let new = git::Repo::discover(&wt).unwrap();
+    assert_eq!(Record::read(&new.git_dir).unwrap().assets, 0);
+}
+
+#[test]
+fn add_skips_cloning_tracked_files_that_differ_on_target_branch() {
+    let (_temp, repo) = unity_repo();
+    write(&repo, "keep.txt", "same on both\n");
+    write(&repo, "change.txt", "source version\n");
+    write(&repo, "only_source.txt", "deleted on target\n");
+    write(&repo, "dir_to_file", "file on source\n");
+    write(&repo, "file_to_dir/nested.txt", "dir on source\n");
+    write(&repo, "staged_match.txt", "source version\n");
+    commit_all(&repo, "source state");
+
+    sh(&repo, &["checkout", "-qb", "target"]);
+    write(&repo, "change.txt", "target version\n");
+    fs::remove_file(repo.join("only_source.txt")).unwrap();
+    fs::remove_file(repo.join("dir_to_file")).unwrap();
+    write(&repo, "dir_to_file/nested.txt", "dir on target\n");
+    fs::remove_dir_all(repo.join("file_to_dir")).unwrap();
+    write(&repo, "file_to_dir", "file on target\n");
+    write(&repo, "staged_match.txt", "target version\n");
+    write(&repo, "only_target.txt", "added on target\n");
+    commit_all(&repo, "target state");
+
+    sh(&repo, &["checkout", "-q", "-"]);
+    // Stage target's exact content for staged_match.txt in source to verify
+    // zeroing cached stats still materialises the skipped file on reset --hard.
+    write(&repo, "staged_match.txt", "target version\n");
+    sh(&repo, &["add", "staged_match.txt"]);
+
+    let same_branch_plan = {
+        let mut req = options("../dry-same", &["--detach"]);
+        req.dry_run = true;
+        add(&repo, &req, &Silent).unwrap()
+    };
+    let cross_branch_plan = {
+        let mut req = options("../dry-cross", &["-b", "from-target", "target"]);
+        req.dry_run = true;
+        add(&repo, &req, &Silent).unwrap()
+    };
+    // Five tracked paths from source differ on `target` (change.txt, only_source.txt,
+    // dir_to_file, file_to_dir/nested.txt, staged_match.txt) and must be skipped.
+    assert_eq!(
+        cross_branch_plan.summary.tracked_files + 5,
+        same_branch_plan.summary.tracked_files
+    );
+
+    let outcome = add(
+        &repo,
+        &options("../wt", &["-b", "from-target", "target"]),
+        &Silent,
+    )
+    .unwrap();
+    let wt = repo.parent().unwrap().join("wt");
+    assert_eq!(
+        outcome.summary.tracked_files,
+        cross_branch_plan.summary.tracked_files
+    );
+    assert_eq!(status(&wt), "");
+    assert_eq!(
+        fs::read_to_string(wt.join("keep.txt")).unwrap(),
+        "same on both\n"
+    );
+    assert_eq!(
+        fs::read_to_string(wt.join("change.txt")).unwrap(),
+        "target version\n"
+    );
+    assert!(!wt.join("only_source.txt").exists());
+    assert_eq!(
+        fs::read_to_string(wt.join("dir_to_file/nested.txt")).unwrap(),
+        "dir on target\n"
+    );
+    assert_eq!(
+        fs::read_to_string(wt.join("file_to_dir")).unwrap(),
+        "file on target\n"
+    );
+    assert_eq!(
+        fs::read_to_string(wt.join("staged_match.txt")).unwrap(),
+        "target version\n"
+    );
+    assert_eq!(
+        fs::read_to_string(wt.join("only_target.txt")).unwrap(),
+        "added on target\n"
+    );
+}
+
+#[test]
+fn excluded_vendored_unity_subproject_does_not_cancel_unity_project_path() {
+    let (_temp, repo) = unity_repo();
+    write(
+        &repo,
+        "server/vendor/UniTask/ProjectSettings/ProjectVersion.txt",
+        "m_EditorVersion: 2022.3.76f1\n",
+    );
+    write(
+        &repo,
+        ".multibox.toml",
+        "[carry]\nexclude = [\"server/vendor/UniTask/\"]\n",
+    );
+    commit_all(&repo, "add excluded vendored unity subproject");
+
+    let diag = diagnose(&repo);
+    assert!(
+        diag.checks
+            .iter()
+            .any(|check| check.name == "project"
+                && check.detail.contains("excluded in .multibox.toml")),
+        "{:?}",
+        diag.checks
+    );
+
+    let outcome = add(&repo, &options("../wt", &["--detach"]), &Silent).unwrap();
+    let wt = fs::canonicalize(repo.parent().unwrap().join("wt")).unwrap();
+    let expected = wt.join("client").display().to_string();
+    assert_eq!(
+        outcome.environment,
+        vec![("UNITY_PROJECT_PATH".to_owned(), expected.clone())]
+    );
+    assert_eq!(
+        adapter::worktree_environment(&wt).unwrap(),
+        vec![("UNITY_PROJECT_PATH".to_owned(), expected)]
+    );
 }

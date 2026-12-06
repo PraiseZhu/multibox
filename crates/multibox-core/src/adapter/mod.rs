@@ -23,6 +23,7 @@ pub use unity::Unity;
 use crate::Result;
 use crate::config::Config;
 use crate::git::{self, Repo};
+use ignore::gitignore::GitignoreBuilder;
 use std::path::Path;
 
 /// A project found inside the repository.
@@ -138,10 +139,31 @@ pub fn detect(worktree: &Path, tracked: &[&str]) -> Vec<Project> {
         .collect()
 }
 
-/// The projects of engines `config` leaves on.
+/// Whether a detected subproject lives inside a path excluded by `[carry].exclude`.
+/// Excluding a vendored subproject (such as a third-party Unity package under
+/// `Server/`) keeps it from competing for engine environment variables like
+/// `UNITY_PROJECT_PATH` or triggering bogus editor/cache checks.
+pub(crate) fn is_project_excluded(project: &Project, config: &Config) -> bool {
+    if project.root.is_empty() || config.exclude.is_empty() {
+        return false;
+    }
+    let mut builder = GitignoreBuilder::new("");
+    for pattern in &config.exclude {
+        let _ = builder.add_line(None, pattern);
+    }
+    builder.build().is_ok_and(|matcher| {
+        matcher
+            .matched_path_or_any_parents(&project.root, true)
+            .is_ignore()
+    })
+}
+
+/// The projects of engines `config` leaves on and does not exclude by root path.
 pub fn detect_enabled(worktree: &Path, tracked: &[&str], config: &Config) -> Vec<Project> {
     let mut projects = detect(worktree, tracked);
-    projects.retain(|project| config.engine_enabled(project.engine));
+    projects.retain(|project| {
+        config.engine_enabled(project.engine) && !is_project_excluded(project, config)
+    });
     projects
 }
 
@@ -195,6 +217,42 @@ pub fn running_editor(worktree: &Path, project: &Project) -> Option<Editor> {
 
 pub(crate) fn unity_datastore_in_use(worktree: &Path, project: &Project) -> bool {
     project.engine == "unity" && unity::datastore_in_use(&worktree.join(&project.root))
+}
+
+/// Marks any Unity project's `Library/` to be left behind when `target_commit`
+/// uses a different major Unity release than the source worktree, avoiding a
+/// costly clone of an incompatible cache before scanning or copying.
+pub(crate) fn skip_incompatible_unity_caches(
+    worktree: &Path,
+    target_commit: &str,
+    carry: bool,
+    projects: &mut [Project],
+) -> Vec<String> {
+    let mut warnings = Vec::new();
+    for project in projects
+        .iter_mut()
+        .filter(|project| project.engine == "unity")
+    {
+        let Some(source) = project.version.as_deref() else {
+            continue;
+        };
+        let Some(target) = unity::editor_version_at_commit(worktree, target_commit, project) else {
+            continue;
+        };
+        if !unity::major_version_differs(source, &target) {
+            continue;
+        }
+        if !project.left_behind.iter().any(|path| path == "Library/") {
+            project.left_behind.push("Library/".to_owned());
+        }
+        if carry && worktree.join(&project.root).join("Library").is_dir() {
+            warnings.push(format!(
+                "Unity {} left behind: the source is on {source}, but the target branch uses {target}",
+                project.path("Library/")
+            ));
+        }
+    }
+    warnings
 }
 
 pub(crate) fn unity_cache_version_warning(worktree: &Path, project: &Project) -> Option<String> {

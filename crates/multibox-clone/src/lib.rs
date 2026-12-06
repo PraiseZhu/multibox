@@ -63,13 +63,20 @@ pub(crate) fn join(root: &Path, rel: &str) -> PathBuf {
     }
 }
 
-pub(crate) fn thread_count(requested: Option<usize>) -> usize {
+/// Cap default concurrency on macOS: APFS serialises metadata mutations behind
+/// a volume lock, so throughput peaks around 8 threads and drops sharply at 16+.
+#[cfg(target_os = "macos")]
+const DEFAULT_MAX_THREADS: usize = 8;
+#[cfg(not(target_os = "macos"))]
+const DEFAULT_MAX_THREADS: usize = 32;
+
+pub fn thread_count(requested: Option<usize>) -> usize {
     requested
         .unwrap_or_else(|| {
             std::thread::available_parallelism()
                 .map(usize::from)
                 .unwrap_or(4)
-                .min(32)
+                .min(DEFAULT_MAX_THREADS)
         })
         .max(1)
 }
