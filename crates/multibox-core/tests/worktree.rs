@@ -1831,6 +1831,54 @@ fn add_leaves_behind_unity_library_across_major_editor_versions() {
 }
 
 #[test]
+fn add_respects_git_worktree_remote_guessing() {
+    let (_temp, repo) = unity_repo();
+    let version_file = "client/ProjectSettings/ProjectVersion.txt";
+    let cached_file = "client/Library/Artifacts/ab/abcd";
+    write(&repo, version_file, "m_EditorVersion: 2022.3.76f1\n");
+    sh(&repo, &["commit", "-qam", "legacy major version"]);
+    sh(&repo, &["remote", "add", "origin", "."]);
+    for branch in ["remote-default", "remote-explicit", "remote-disabled"] {
+        sh(
+            &repo,
+            &[
+                "update-ref",
+                &format!("refs/remotes/origin/{branch}"),
+                "HEAD",
+            ],
+        );
+    }
+    sh(&repo, &["reset", "--hard", "HEAD^"]);
+
+    let wt = repo.parent().unwrap();
+    add(&repo, &options("../remote-default", &[]), &Silent).unwrap();
+    assert!(wt.join("remote-default").join(cached_file).is_file());
+
+    sh(&repo, &["config", "worktree.guessRemote", "false"]);
+    add(
+        &repo,
+        &options("../remote-explicit", &["--guess-remote"]),
+        &Silent,
+    )
+    .unwrap();
+    let guessed = wt.join("remote-explicit");
+    assert_eq!(
+        fs::read_to_string(guessed.join(version_file)).unwrap(),
+        "m_EditorVersion: 2022.3.76f1\n"
+    );
+    assert!(!guessed.join(cached_file).exists());
+
+    sh(&repo, &["config", "worktree.guessRemote", "true"]);
+    add(
+        &repo,
+        &options("../remote-disabled", &["--no-guess-remote"]),
+        &Silent,
+    )
+    .unwrap();
+    assert!(wt.join("remote-disabled").join(cached_file).is_file());
+}
+
+#[test]
 fn add_skips_cloning_tracked_files_that_differ_on_target_branch() {
     let (_temp, repo) = unity_repo();
     write(&repo, "keep.txt", "same on both\n");

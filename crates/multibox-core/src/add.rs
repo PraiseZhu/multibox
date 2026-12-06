@@ -612,10 +612,10 @@ fn add_natively(
     })
 }
 
-fn parse_target_args(git_args: &[String]) -> Option<(Option<&str>, bool, bool)> {
+fn parse_target_args(git_args: &[String]) -> Option<(Option<&str>, bool, Option<bool>)> {
     let mut commit_ish: Option<&str> = None;
     let mut explicit_branch_or_detach = false;
-    let mut no_guess_remote = false;
+    let mut guess_remote = None;
     let mut after_double_dash = false;
     let mut positional = 0usize;
     let mut i = 0usize;
@@ -639,7 +639,8 @@ fn parse_target_args(git_args: &[String]) -> Option<(Option<&str>, bool, bool)> 
                     continue;
                 }
                 "-d" | "--detach" => explicit_branch_or_detach = true,
-                "--no-guess-remote" => no_guess_remote = true,
+                "--guess-remote" => guess_remote = Some(true),
+                "--no-guess-remote" => guess_remote = Some(false),
                 flag if flag.starts_with("--orphan=") => return None,
                 flag if flag.starts_with("-b") || flag.starts_with("-B") => {
                     explicit_branch_or_detach = true;
@@ -671,7 +672,7 @@ fn parse_target_args(git_args: &[String]) -> Option<(Option<&str>, bool, bool)> 
         positional += 1;
         i += 1;
     }
-    Some((commit_ish, explicit_branch_or_detach, no_guess_remote))
+    Some((commit_ish, explicit_branch_or_detach, guess_remote))
 }
 
 fn resolve_commit(dir: &Path, rev: &str) -> Option<String> {
@@ -687,7 +688,7 @@ fn resolve_commit(dir: &Path, rev: &str) -> Option<String> {
 /// Returns `None` when the target is ambiguous or invalid, letting git itself
 /// report any error.
 fn resolve_target_commit(cwd: &Path, git_args: &[String], target_path: &str) -> Option<String> {
-    let (commit_ish, explicit_branch_or_detach, no_guess_remote) = parse_target_args(git_args)?;
+    let (commit_ish, explicit_branch_or_detach, guess_remote) = parse_target_args(git_args)?;
     if let Some(spec) = commit_ish {
         return resolve_commit(cwd, spec);
     }
@@ -698,12 +699,10 @@ fn resolve_target_commit(cwd: &Path, git_args: &[String], target_path: &str) -> 
         if let Some(oid) = resolve_commit(cwd, &format!("refs/heads/{name}")) {
             return Some(oid);
         }
-        let guess_remote = !no_guess_remote
-            && git::output(cwd, &["config", "--type=bool", "worktree.guessRemote"])
-                .ok()
-                .as_deref()
-                .map(str::trim)
-                != Some("false");
+        let guess_remote = guess_remote.unwrap_or_else(|| {
+            git::output(cwd, &["config", "--type=bool", "worktree.guessRemote"])
+                .is_ok_and(|value| value.trim() == "true")
+        });
         if guess_remote {
             let pattern = format!("refs/remotes/*/{name}");
             if let Ok(out) = git::output(cwd, &["for-each-ref", "--format=%(objectname)", &pattern])
@@ -1022,27 +1021,27 @@ mod tests {
         let s = |items: &[&str]| items.iter().map(|v| (*v).to_owned()).collect::<Vec<_>>();
         assert_eq!(
             parse_target_args(&s(&["-b", "feat", "../wt", "origin/legacy"])),
-            Some((Some("origin/legacy"), true, false))
+            Some((Some("origin/legacy"), true, None))
         );
         assert_eq!(
             parse_target_args(&s(&["-Bfeat", "../wt", "v1.0"])),
-            Some((Some("v1.0"), true, false))
+            Some((Some("v1.0"), true, None))
         );
         assert_eq!(
             parse_target_args(&s(&["--detach", "../wt"])),
-            Some((None, true, false))
+            Some((None, true, None))
         );
         assert_eq!(
             parse_target_args(&s(&["--reason", "ci", "-df", "../wt"])),
-            Some((None, true, false))
+            Some((None, true, None))
         );
         assert_eq!(
             parse_target_args(&s(&["--no-guess-remote", "../wt"])),
-            Some((None, false, true))
+            Some((None, false, Some(false)))
         );
         assert_eq!(
             parse_target_args(&s(&["--", "-weird", "release"])),
-            Some((Some("release"), false, false))
+            Some((Some("release"), false, None))
         );
         assert_eq!(parse_target_args(&s(&["--orphan", "empty", "../wt"])), None);
     }
