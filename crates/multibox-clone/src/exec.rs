@@ -521,10 +521,15 @@ mod tests {
         fs::write(src.join("cache/00/nested/deep.dat"), "deep").unwrap();
         fs::write(src.join("cache/01/b.dat"), "beta").unwrap();
         fs::write(src.join("cache/secret.lock"), "do not clone").unwrap();
-        let canonical_src = fs::canonicalize(&src).unwrap();
         #[cfg(unix)]
-        std::os::unix::fs::symlink(canonical_src.join("cache/00"), src.join("cache/linked/ptr"))
+        {
+            let canonical_src = fs::canonicalize(&src).unwrap();
+            std::os::unix::fs::symlink(
+                canonical_src.join("cache/00"),
+                src.join("cache/linked/ptr"),
+            )
             .unwrap();
+        }
 
         let manifest = crate::scan(
             &src,
