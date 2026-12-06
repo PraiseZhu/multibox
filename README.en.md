@@ -4,28 +4,22 @@
 
 **`git worktree` for game development: a new worktree is ready to work in, with no reimport and no full rebuild.**
 
-A native `git worktree` is a clean checkout, so Unity reimports every asset and
-Rust recompiles every dependency before you can start. `git multibox add` takes
-the same arguments as `git worktree add` and makes a normal git worktree, but
-brings along the caches that are safe to reuse from the worktree you are in,
-such as Unity's `Library/` and Rust's compiled dependencies.
+`git multibox add` takes the same arguments as `git worktree add` and creates an ordinary git worktree, while bringing along the caches that are safe to reuse from your current worktree — such as Unity's `Library/`, Rust's compiled dependencies, and TypeScript's `.tsbuildinfo`. Built for running multiple AI agents or teammates in parallel on one machine, or trying a branch next to your main checkout while your open editor stays untouched.
 
-It is for several AI agents or people working on one machine, each in a
-worktree of its own, and for trying a branch next to your work while your main
-checkout and its editor stay untouched. It knows Unity, Rust (Cargo), pnpm and
-TypeScript projects. Any other repository works too, and gets exactly what
-`git worktree add` would give it.
+---
 
 ## Measured
 
-Three kinds of real project, Unity, Rust and pnpm, on Windows and on macOS,
-against native `git worktree`, with nothing configured. Each figure covers the
-steps named, from creating the worktree.
+Real Unity 6, Rust, and pnpm projects on Windows and macOS, benchmarked on the same volume against native `git worktree` with zero configuration:
+
+![Multibox Benchmarks: Unity 6 on NTFS drops from 1,165s to 91s (12.8x faster), Dev Drive hits 80s with 94% less disk](docs/images/benchmark-en.png)
+
+<details>
+<summary>View full benchmark tables (Windows NTFS / Dev Drive &amp; macOS APFS)</summary>
 
 ### Windows
 
-One workstation (32 threads, 61 GiB RAM, Gen4 NVMe), on plain NTFS and on a
-Dev Drive.
+One workstation (32 threads, 61 GiB RAM, Gen4 NVMe), measured on plain NTFS and on a Dev Drive. Each figure covers the listed steps starting from creating the worktree.
 
 | Project, steps | NTFS native | NTFS Multibox | Dev Drive native | Dev Drive Multibox |
 | --- | --- | --- | --- | --- |
@@ -38,8 +32,7 @@ Dev Drive.
 
 ### macOS
 
-On APFS every file is shared until it changes, as on a Dev Drive, with nothing
-to set up.
+On APFS every file is shared until modified, just like a Windows Dev Drive, with nothing to set up.
 
 | Project, steps | Native | Multibox |
 | --- | --- | --- |
@@ -50,38 +43,44 @@ to set up.
 | The same pnpm monorepo, 2,328 packages (Mac Studio): create and install | 12 s | 12 s |
 | Disk after the install | 1.5 GiB | **1.1 GiB** |
 
-The macOS projects and steps differ from the Windows ones: Rust is Multibox's
-own small workspace, pnpm stops after the install, and Unity's native first
-launch is still to be measured.
+> Note: The macOS projects and steps differ from Windows (Rust is Multibox's own small workspace, pnpm stops after install, and Unity's native first launch is not yet measured). On both platforms, `pnpm install` alone is not faster because `node_modules/` intentionally stays behind (pnpm already uses a shared store). Merging produces the exact same commits as native worktrees, down to the commit ID.
 
-- The Unity worktree opened after 1 import instead of 56,961. The Rust
-  worktree compiled the workspace's own 22 packages instead of 581.
-- Merging gives the same commits as with native worktrees, to the commit id.
-- Not faster: pnpm's install takes as long as natively, on both systems.
-  `node_modules/` stays behind, since pnpm installs from a store shared between
-  projects and there is little to save.
+</details>
 
-Every figure and how it was measured: [docs/benchmarks.md](docs/benchmarks.md).
+Every figure, per-operation timings (e.g. removing 104,330 files `18.3 s → 0.30 s`, first `git status` `0.43 s → 0.10 s`), and hard-link safety experiments are documented in [docs/benchmarks.md](docs/benchmarks.md).
+
+---
+
+## How it works
+
+![How Multibox works: register worktree, clone files and safe caches, install Git index, reset to target commit](docs/images/architecture-en.png)
+
+Multibox only carries caches where cloning beats rebuilding and never lets a new worktree reach back into the source tree. Any repository without a matching adapter gets exactly what `git worktree add` gives it.
+
+---
 
 ## The window
 
-`git multibox ui` opens a window showing what each worktree really takes on
-disk, the space and the builds and imports Multibox saved, and whether a
-worktree has uncommitted work or is already merged. New, finish, remove and
-lock are buttons, and one cleanup removes merged worktrees and what
-interrupted removals left behind, listing everything before it deletes. The
-window is in Chinese for now.
+`git multibox ui` opens a native desktop window (built with GPUI) showing what each worktree really takes on disk, the space and builds/imports Multibox saved, and whether worktrees have uncommitted changes or are already merged. New, finish, remove, lock, and safe one-click cleanup of merged worktrees and interrupted removals are built in — always listing everything before deleting. The window is in Chinese for now.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/ui-dark.png">
   <img alt="The Multibox window: total disk use, free space and what can be cleaned up at the top, the worktrees and their state in a list, and the selected worktree's breakdown and git details on the right" src="docs/images/ui-light.png">
 </picture>
 
-What each part shows: [crates/multibox-ui](crates/multibox-ui/README.md) (in Chinese).
+What each panel shows: [crates/multibox-ui/README.md](crates/multibox-ui/README.md) (in Chinese).
+
+---
+
+## Quickstart
+
+![Multibox 3-step quickstart and platform support status](docs/images/quickstart-en.png)
+
+---
 
 ## Install
 
-Windows, in PowerShell:
+Windows (PowerShell):
 
 ```powershell
 irm https://raw.githubusercontent.com/fpgames/multibox/main/install.ps1 | iex
@@ -93,55 +92,65 @@ macOS:
 curl -fsSL https://raw.githubusercontent.com/fpgames/multibox/main/install.sh | sh
 ```
 
-Both download the latest [release](https://github.com/fpgames/multibox/releases),
-check it against its `SHA256SUMS`, and install the command-line tool and the
-window. On macOS they go to `~/.local/bin`, with a hint if that is not on your
-PATH. Or build it with Rust:
+Both scripts download the latest [release](https://github.com/fpgames/multibox/releases), verify `SHA256SUMS`, and install both `git-multibox` and `multibox-ui`. On macOS binaries install into `~/.local/bin` (with a PATH hint if needed). Or build from source with Rust:
 
 ```bash
 cargo install --locked --git https://github.com/fpgames/multibox git-multibox multibox-ui
 ```
 
-After installation, run `git multibox update` from any directory to update both
-programs to the latest stable release, or `git multibox update --check` just to
-check. It verifies `SHA256SUMS` and updates the directory containing the running
-command. Close the window first on Windows. Downloads use the system's `curl`
-and `tar`; Rust is not needed.
+To update later from any directory, run `git multibox update` (`--check` to check only, `--force` to reinstall). Updates use the system `curl` and `tar`, verify `SHA256SUMS`, and do not require Rust. Close the Multibox window first on Windows.
 
-## Use it
+---
 
-Nothing to configure. In any repository:
+## CLI & AI Agent Reference
+
+> Concise plain-text reference for developers, scripts, and AI agents. Use `git multibox -h` for help (not `--help`, which git intercepts as a man page request).
+
+### Core commands
 
 ```bash
-git multibox add ../feature -b feature   # instead of git worktree add
-git multibox finish ../feature           # merge it back here, then remove the worktree and branch
-git multibox remove ../feature           # or throw it away
-git multibox ui                          # open the window
-git multibox doctor                      # what this machine and repository allow
-git multibox disk                        # the volume, the Dev Drive's file and what a move left behind
+git multibox add ../feature -b feature      # drop-in replacement for git worktree add
+git multibox finish ../feature              # merge back here, then remove worktree and branch
+git multibox remove ../feature              # discard worktree (returns at once; --wait stays foreground)
+git multibox init                           # Windows: set up a Dev Drive & migrate while you keep working
+git multibox ui                             # open the desktop window
+git multibox doctor                         # inspect machine capabilities, adapters & config
+git multibox disk                           # inspect volume free space, Dev Drive VHDX & leftover backups
 ```
 
-**On Windows, use a Dev Drive.** On NTFS a worktree is mostly a copy; only
-caches that are written once are shared, through hard links. On a Dev Drive,
-as on macOS, every file is shared until it changes, so a worktree takes
-seconds and almost no space. `git multibox init` creates one and moves the
-project onto it, once, while you keep working.
+Standard `git worktree` subcommands (`list`, `lock`, `unlock`, `move`, `prune`, `repair`) pass straight through to Git.
 
-To carry more or less, add a `.multibox.toml` to the repository root. The
-[guide](docs/guide.md) describes it, how Multibox works and every command.
+### Automation & AI agent notes
+
+- **Structured output & dry runs**:
+  - `git multibox add --json ../feat -b feat` prints structured JSON on stdout (worktree path, mode, env hints).
+  - `git multibox add --dry-run ../feat -b feat` shows what would be cloned without making changes.
+  - `git multibox disk --json` reports volume and Dev Drive space as JSON.
+- **Working beside an open main editor**:
+  - In a Unity worktree without its own editor, bare CLI tools can fall back to an already open main editor. Run `eval "$(git multibox env)"` to pin tools to the worktree, or pass `--project-path`.
+  - `remove` and `finish` refuse while an editor has the target worktree open (`remove -f` overrides).
+- **Extra `add` flags** (in addition to all `git worktree add` options):
+  - `--from <worktree>` clones from another worktree instead of the current one.
+  - `--no-cache` skips ignored caches.
+  - `--copy` / `--reflink` forces a clone mode (`--reflink` fails if unavailable).
+- **Safe merge & cleanup**:
+  - `git multibox finish [--keep-branch] <worktree> [-- <merge options>]` runs from the receiving worktree, checks for uncommitted work first, and stops cleanly on merge conflicts without deleting anything. Unity projects automatically pass `-X find-renames=90%` to avoid `.meta` false-rename conflicts.
+  - `git multibox disk --delete-original` deletes the `<name>.multibox-original` backup left by `init` after verifying it holds no un-migrated commits or edits.
+
+### Windows Dev Drive & configuration
+
+- **On Windows, run `git multibox init` once.** On plain NTFS most files are copied (only write-once caches are hard-linked); on a Dev Drive (ReFS), as on macOS APFS, files are copy-on-write reflinks so a new worktree takes seconds and almost no extra space. `init` creates a VHDX-backed Dev Drive and migrates the repository while you keep working.
+- **Per-repo tuning**: Nothing needs configuring. Add `.multibox.toml` or `.worktreeinclude` at the repository root to include/exclude ignored paths, toggle engine adapters, or adjust merge options. Full syntax, internals, and every flag are in [docs/guide.md](docs/guide.md).
+
+---
 
 ## Status
 
-Early. Used on Windows and macOS with real Unity 6, Rust and pnpm projects,
-and tested on every change on Windows, on NTFS and on a Dev Drive, and on an
-Apple Silicon Mac. Linux builds but is untested. Unreal Engine is planned.
+Early. Used on Windows and macOS with real Unity 6, Rust, and pnpm projects, and tested on every change on Windows (NTFS and Dev Drive) and Apple Silicon Macs. Linux builds but is untested. Unreal Engine is planned.
 
 ## Acknowledgements
 
-The window is built with [GPUI](https://www.gpui.rs), the framework behind the
-Zed editor, and [GPUI Kit](https://github.com/longbridge/gpui-kit), with icons
-from [Lucide](https://lucide.dev). Every release archive carries the licenses
-of all third-party code in `THIRD-PARTY-LICENSES.md`.
+The window is built with [GPUI](https://www.gpui.rs), the framework behind the Zed editor, and [GPUI Kit](https://github.com/longbridge/gpui-kit), with icons from [Lucide](https://lucide.dev). Every release archive carries third-party license notices in `THIRD-PARTY-LICENSES.md`.
 
 ## License
 
