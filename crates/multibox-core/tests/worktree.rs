@@ -443,6 +443,7 @@ fn removal(path: &str, force: u8) -> RemoveOptions {
     RemoveOptions {
         path: path.to_owned(),
         force,
+        ..RemoveOptions::default()
     }
 }
 
