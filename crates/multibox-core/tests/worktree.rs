@@ -1998,3 +1998,70 @@ fn excluded_vendored_unity_subproject_does_not_cancel_unity_project_path() {
     assert_eq!(key, "UNITY_PROJECT_PATH");
     assert_eq!(fs::canonicalize(reported).unwrap(), expected);
 }
+
+#[test]
+fn unity_add_prunes_empty_library_dirs_but_keeps_non_empty_and_empty_asset_dirs() {
+    let (_temp, repo) = unity_repo();
+    write(&repo, ".worktreeinclude", "/client/Library/BuildCache/\n");
+    write(
+        &repo,
+        "client/Library/BuildCache/00/populated/entry.bin",
+        "cached\n",
+    );
+    fs::create_dir_all(repo.join("client/Library/BuildCache/00/empty_bucket")).unwrap();
+    fs::create_dir_all(repo.join("client/Library/BuildCache/01/nested/empty_bucket")).unwrap();
+    write(
+        &repo,
+        "client/Library/ShaderCache/00/populated/shader.bin",
+        "shader\n",
+    );
+    fs::create_dir_all(repo.join("client/Library/ShaderCache/compute/empty")).unwrap();
+    // An ignored generated Assets tree with an empty folder should still keep its empty folder.
+    write(&repo, ".gitignore", "client/Library/\nclient/Assets/Gen/\n");
+    write(&repo, "client/Assets/Gen/used.txt", "gen\n");
+    fs::create_dir_all(repo.join("client/Assets/Gen/EmptySub")).unwrap();
+    commit_all(&repo, "ignore generated assets");
+
+    let plan = multibox_core::build_plan(&repo, true, false, false, None).unwrap();
+    let planned_dirs: std::collections::HashSet<&str> = plan
+        .manifest
+        .dirs
+        .iter()
+        .map(|dir| dir.rel.as_str())
+        .collect();
+    assert!(planned_dirs.contains("client/Library/BuildCache/00/populated"));
+    assert!(!planned_dirs.contains("client/Library/BuildCache/00/empty_bucket"));
+    assert!(!planned_dirs.contains("client/Library/BuildCache/01"));
+    assert!(planned_dirs.contains("client/Library/ShaderCache/00/populated"));
+    assert!(!planned_dirs.contains("client/Library/ShaderCache/compute"));
+    assert!(planned_dirs.contains("client/Assets/Gen/EmptySub"));
+
+    // Test entry-by-entry materialisation on every OS (on macOS APFS, `Mode::Auto`
+    // uses a single recursive `clonefile` for clean whole subtrees like
+    // `Library/BuildCache`, which clones the subtree as one kernel op).
+    let mut req = options("../wt", &["--detach"]);
+    req.mode = if cfg!(target_os = "macos") {
+        Mode::Copy
+    } else {
+        Mode::Auto
+    };
+    add(&repo, &req, &Silent).unwrap();
+    let wt = repo.parent().unwrap().join("wt");
+
+    assert!(
+        wt.join("client/Library/BuildCache/00/populated/entry.bin")
+            .is_file()
+    );
+    assert!(
+        !wt.join("client/Library/BuildCache/00/empty_bucket")
+            .exists()
+    );
+    assert!(!wt.join("client/Library/BuildCache/01").exists());
+    assert!(
+        wt.join("client/Library/ShaderCache/00/populated/shader.bin")
+            .is_file()
+    );
+    assert!(!wt.join("client/Library/ShaderCache/compute").exists());
+    assert!(wt.join("client/Assets/Gen/used.txt").is_file());
+    assert!(wt.join("client/Assets/Gen/EmptySub").is_dir());
+}

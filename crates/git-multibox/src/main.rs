@@ -9,9 +9,9 @@ use multibox_core::{
     AddOptions, CONFIG_FILE, Config, FinishOptions, FinishOutcome, Handover, InitOptions,
     InitOutcome, Level, MigrateOptions, Mode, Mount, Observer, Progress, RemoveOptions,
     SetupOptions, adapter, add, check_kept, delete_kept, diagnose, disk::size_text, disk_status,
-    finish, git, grow, grow_enabled, init, kept_originals, lower_background_priority, migrate,
-    plan_grow, plan_setup, purge_trash, purge_trash_background, remove, remove_handed_over,
-    run_setup, spawn_detached, sweep_trash, switch,
+    finish, git, grow, grow_enabled, init, kept_originals, low_headroom_warning,
+    lower_background_priority, migrate, plan_grow, plan_setup, purge_trash, purge_trash_background,
+    remove, remove_handed_over, run_setup, spawn_detached, sweep_trash, switch,
 };
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -328,6 +328,7 @@ fn run_disk(cwd: &Path, args: Vec<String>) -> Result<ExitCode, String> {
             "image": image,
             "room": status.room(),
             "can_grow": status.can_grow() && grow_enabled(),
+            "warning": low_headroom_warning(&status.volume),
             "kept": kept,
         });
         println!(
@@ -367,6 +368,9 @@ fn run_disk(cwd: &Path, args: Vec<String>) -> Result<ExitCode, String> {
                 gib(status.room())
             );
         }
+    }
+    if let Some(warning) = low_headroom_warning(volume) {
+        println!("  warning: {warning}");
     }
     for kept in &kept {
         println!(
