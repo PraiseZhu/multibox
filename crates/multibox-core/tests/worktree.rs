@@ -305,6 +305,7 @@ fn caches_the_checked_out_branch_does_not_ignore_stay_behind() {
         .find(|warning| warning.contains("this branch does not"))
         .expect("the user is told what stayed behind");
     assert!(warning.contains("client/Assets/Ugc/"), "{warning}");
+    assert!(outcome.scanned_for_unignored);
     // The source keeps its own copy.
     assert!(repo.join("client/Assets/Ugc/Dev/big.asset").exists());
     assert!(repo.join("client/Assets/deep/Cache/baked.bin").exists());
@@ -1829,6 +1830,8 @@ fn add_leaves_behind_unity_library_across_major_editor_versions() {
     );
     let new = git::Repo::discover(&wt).unwrap();
     assert_eq!(Record::read(&new.git_dir).unwrap().assets, 0);
+    // What did travel is ignored on the legacy branch too.
+    assert!(!outcome.scanned_for_unignored);
 }
 
 #[test]
@@ -1999,6 +2002,103 @@ fn excluded_vendored_unity_subproject_does_not_cancel_unity_project_path() {
     assert_eq!(fs::canonicalize(reported).unwrap(), expected);
 }
 
+/// A worktree on the same commit has the same ignore rules, so there is no need
+/// to walk all of it for untracked caches.
+#[test]
+fn same_commit_add_does_not_walk_the_new_worktree() {
+    let (_temp, repo) = unity_repo();
+    let outcome = add(&repo, &options("../wt", &["--detach"]), &Silent).unwrap();
+    let wt = repo.parent().unwrap().join("wt");
+    assert!(!outcome.scanned_for_unignored);
+    assert_eq!(status(&wt), "");
+    assert!(wt.join("client/Library/ArtifactDB").exists());
+    assert!(wt.join("client/Game.csproj").exists());
+}
+
+#[test]
+fn cross_branch_add_without_ignore_changes_does_not_walk_the_new_worktree() {
+    let (_temp, repo) = unity_repo();
+    sh(&repo, &["checkout", "-q", "-b", "other"]);
+    write(&repo, "client/Assets/a.txt", "changed on other\n");
+    write(&repo, "client/Assets/other.txt", "only on other\n");
+    commit_all(&repo, "other");
+    sh(&repo, &["checkout", "-q", "master"]);
+
+    let outcome = add(
+        &repo,
+        &options("../wt", &["-b", "feature", "other"]),
+        &Silent,
+    )
+    .unwrap();
+    let wt = repo.parent().unwrap().join("wt");
+    assert!(!outcome.scanned_for_unignored);
+    assert_eq!(status(&wt), "");
+    assert_eq!(
+        fs::read_to_string(wt.join("client/Assets/a.txt")).unwrap(),
+        "changed on other\n"
+    );
+    assert!(wt.join("client/Library/ArtifactDB").exists());
+}
+
+#[test]
+fn nothing_carried_means_nothing_to_walk() {
+    let (_temp, repo) = unity_repo();
+    let mut request = options("../wt", &["--detach"]);
+    request.carry = false;
+    let outcome = add(&repo, &request, &Silent).unwrap();
+    assert!(!outcome.scanned_for_unignored);
+
+    // Carry on, but every cache left behind by the rules.
+    let (_temp, repo) = unity_repo();
+    local_config(&repo, "[carry]\nexclude = [\"client/\"]\n");
+    let outcome = add(&repo, &options("../wt", &["--detach"]), &Silent).unwrap();
+    let wt = repo.parent().unwrap().join("wt");
+    assert!(!wt.join("client/Library").exists());
+    assert!(!outcome.scanned_for_unignored);
+    assert_eq!(status(&wt), "");
+}
+
+/// An ignore rule the source has not committed does not exist in the new
+/// worktree; what it made the source carry must still be left behind.
+#[test]
+fn an_uncommitted_ignore_rule_in_the_source_still_leaves_its_cache_behind() {
+    let (_temp, repo) = unity_repo();
+    let gitignore = fs::read_to_string(repo.join(".gitignore")).unwrap();
+    write(&repo, ".gitignore", &format!("{gitignore}local-cache/\n"));
+    write(&repo, ".worktreeinclude", "local-cache/\n");
+    write(&repo, "local-cache/blob.bin", "local only\n");
+
+    let outcome = add(&repo, &options("../wt", &["--detach"]), &Silent).unwrap();
+    let wt = repo.parent().unwrap().join("wt");
+    assert!(outcome.scanned_for_unignored);
+    assert!(!wt.join("local-cache").exists());
+    assert_eq!(status(&wt), "");
+    assert!(wt.join("client/Library/ArtifactDB").exists());
+    assert!(repo.join("local-cache/blob.bin").exists());
+}
+
+/// Git lists a directory as ignored when everything in it is, here because of
+/// a `.gitignore` inside it, and lists each of its files too. The directory
+/// alone proves nothing, but each file is ignored by the rule that travels
+/// with it, which `git status` in the new worktree agrees with.
+#[test]
+fn a_directory_ignored_through_its_own_gitignore_travels_whole() {
+    let (_temp, repo) = unity_repo();
+    write(&repo, ".worktreeinclude", "generated/\n");
+    write(&repo, "generated/.gitignore", "*\n");
+    write(&repo, "generated/out.bin", "built\n");
+
+    let outcome = add(&repo, &options("../wt", &["--detach"]), &Silent).unwrap();
+    let wt = repo.parent().unwrap().join("wt");
+    assert!(!outcome.scanned_for_unignored);
+    assert!(wt.join("generated/out.bin").exists());
+    assert_eq!(status(&wt), "");
+    assert_eq!(
+        sh(&wt, &["status", "--porcelain", "--untracked-files=all"]),
+        ""
+    );
+}
+
 #[test]
 fn unity_add_prunes_empty_library_dirs_but_keeps_non_empty_and_empty_asset_dirs() {
     let (_temp, repo) = unity_repo();
@@ -2105,8 +2205,8 @@ fn add_emits_balanced_post_clone_phases_and_keeps_dry_run_silent() {
             "finish",
             "start:checking out",
             "finish",
-            "start:checking untracked files",
-            "finish",
+            // No "checking untracked files": every carried cache is confirmed
+            // ignored in the new worktree, so the whole-tree walk is skipped.
             "start:running post-checkout hook",
             "finish",
         ]
